@@ -1,147 +1,18 @@
-// RamSlotView - shows motherboard RAM slots in physical order, colored by state.
+// RamSlotView - Windows GUI: shows motherboard RAM slots in physical order, colored by state.
 // Reads the raw SMBIOS table (Type 17 Memory Device) via GetSystemFirmwareTable.
-// No admin rights or drivers needed.
+// No admin rights or drivers needed. SMBIOS parsing lives in RamSlotView.Core (shared with the CLI).
 using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Windows.Forms;
-
-[assembly: System.Reflection.AssemblyTitle("RamSlotView")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+using RamSlotView.Core;
 
 namespace RamSlotView
 {
-    enum SlotState { Working, Faulty, Empty }
-
-    class Dimm
-    {
-        public string Locator = "", Bank = "", Manufacturer = "", Serial = "", Part = "";
-        public long SizeMB;          // 0 = not installed / not allocated, -1 = unknown
-        public int Speed, ConfSpeed;
-        public string Key = "";      // normalized slot name, e.g. "A1"
-        public bool HasIdentity;     // manufacturer/part/serial look real
-    }
-
-    static class Smbios
-    {
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern uint GetSystemFirmwareTable(uint provider, uint id, byte[] buf, uint size);
-
-        public static string BoardMaker = "", BoardProduct = "";
-
-        public static byte[] Fake;
-        public static List<Dimm> Read()
-        {
-            if (Fake != null) return Parse(Fake);
-            var list = new List<Dimm>();
-            const uint RSMB = 0x52534D42;
-            uint size = GetSystemFirmwareTable(RSMB, 0, null, 0);
-            if (size == 0) throw new Exception("Could not read the SMBIOS table (error " + Marshal.GetLastWin32Error() + ").");
-            var buf = new byte[size];
-            GetSystemFirmwareTable(RSMB, 0, buf, size);
-            return Parse(buf);
-        }
-
-        public static List<Dimm> Parse(byte[] buf)
-        {
-            var list = new List<Dimm>();
-            int len = BitConverter.ToInt32(buf, 4);
-            int p = 8, end = Math.Min(8 + len, buf.Length);
-
-            while (p + 4 <= end)
-            {
-                byte type = buf[p], flen = buf[p + 1];
-                if (flen < 4) break;
-                // collect strings
-                var strings = new List<string>();
-                int s = p + flen;
-                while (s < end)
-                {
-                    int z = s; while (z < end && buf[z] != 0) z++;
-                    if (z == s) { s++; break; }
-                    strings.Add(Encoding.ASCII.GetString(buf, s, z - s).Trim());
-                    s = z + 1;
-                    if (s < end && buf[s] == 0) { s++; break; }
-                }
-                if (strings.Count == 0 && s < end && buf[s] == 0) s++;
-                Func<int, string> str = off =>
-                {
-                    if (off >= flen) return "";
-                    int i = buf[p + off];
-                    return (i >= 1 && i <= strings.Count) ? strings[i - 1] : "";
-                };
-                Func<int, int> w = off => off + 1 < flen ? BitConverter.ToUInt16(buf, p + off) : 0;
-
-                if (type == 2)
-                {
-                    BoardMaker = str(0x04); BoardProduct = str(0x05);
-                }
-                else if (type == 17 && flen >= 0x15)
-                {
-                    var d = new Dimm();
-                    d.Locator = str(0x10); d.Bank = str(0x11);
-                    int sz = w(0x0C);
-                    if (sz == 0) d.SizeMB = 0;
-                    else if (sz == 0xFFFF) d.SizeMB = -1;
-                    else if (sz == 0x7FFF && flen >= 0x20) d.SizeMB = BitConverter.ToUInt32(buf, p + 0x1C) & 0x7FFFFFFF;
-                    else d.SizeMB = (sz & 0x8000) != 0 ? (sz & 0x7FFF) / 1024 : sz;
-                    d.Speed = w(0x15);
-                    d.Manufacturer = str(0x17); d.Serial = str(0x18); d.Part = str(0x1A);
-                    if (flen >= 0x22) d.ConfSpeed = w(0x20);
-                    d.HasIdentity = Real(d.Manufacturer) || Real(d.Part) || Real(d.Serial);
-                    list.Add(d);
-                }
-                else if (type == 127) break;
-                p = s;
-            }
-            AssignKeys(list);
-            return list;
-        }
-
-        static readonly string[] Junk = {
-            "", "NOT SPECIFIED", "UNKNOWN", "NO DIMM", "EMPTY", "NONE", "UNDEFINED", "N/A", "NA",
-            "[EMPTY]", "NOT AVAILABLE", "MODULE MANUFACTURER", "SERNUM", "PARTNUM", "SERIAL NUM",
-            "PART NUM", "MANUFACTURER", "TO BE FILLED BY O.E.M.", "DEFAULT STRING" };
-
-        static bool Real(string v)
-        {
-            if (v == null) return false;
-            string u = v.Trim().ToUpperInvariant();
-            if (Junk.Contains(u)) return false;
-            if (Regex.IsMatch(u, @"^(MANUFACTURER|SERNUM|PARTNUM|ASSETTAG)\s*\d*$")) return false;
-            if (Regex.IsMatch(u, @"^[0F\s]+$")) return false;   // 0000 / FFFF
-            return true;
-        }
-
-        static void AssignKeys(List<Dimm> list)
-        {
-            // Pattern 1: "...DIMM_A1", "DIMM A1", "DIMM-B2"
-            // Pattern 2: bank "P0 CHANNEL A" + locator "DIMM 0", or "ChannelA-DIMM0" (zero-based)
-            var p2 = new List<Tuple<Dimm, char, int>>();
-            foreach (var d in list)
-            {
-                string loc = d.Locator.ToUpperInvariant(), bank = d.Bank.ToUpperInvariant();
-                var m = Regex.Match(loc, @"DIMM[\s_\-]*([A-H])[\s_\-]*([0-9])");
-                if (m.Success) { d.Key = m.Groups[1].Value + m.Groups[2].Value; continue; }
-                var both = bank + " " + loc;
-                var mc = Regex.Match(both, @"CHANNEL[\s_\-]*([A-H])\b");
-                var md = Regex.Match(loc, @"DIMM[\s_\-]*([0-9])");
-                if (mc.Success && md.Success) { p2.Add(Tuple.Create(d, mc.Groups[1].Value[0], int.Parse(md.Groups[1].Value))); continue; }
-                m = Regex.Match(loc, @"([A-H])([0-9])\s*$");
-                if (m.Success) { d.Key = m.Groups[1].Value + m.Groups[2].Value; continue; }
-                d.Key = loc.Trim();
-            }
-            bool zeroBased = p2.Any(t => t.Item3 == 0);
-            foreach (var t in p2) t.Item1.Key = t.Item2.ToString() + (zeroBased ? t.Item3 + 1 : t.Item3);
-        }
-    }
-
     class Slot
     {
         public string Name;
@@ -151,10 +22,9 @@ namespace RamSlotView
         {
             get
             {
-                if (D != null && D.SizeMB > 0) return SlotState.Working;
-                if (D != null && (D.HasIdentity || D.SizeMB < 0)) return SlotState.Faulty;
-                if (UserMarkedInstalled) return SlotState.Faulty;
-                return SlotState.Empty;
+                var st = Dimm.StateOf(D);
+                if (st != SlotState.Empty) return st;
+                return UserMarkedInstalled ? SlotState.Faulty : SlotState.Empty;
             }
         }
         public string Reason
@@ -182,7 +52,13 @@ namespace RamSlotView
             { "X299 PRO", "B1,B2,A1,A2,CPU,C2,C1,D2,D1" },
         };
 
-        string iniPath = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "RamSlotView.ini");
+        // Paint resources are created once and disposed with the form (GDI handles are limited).
+        readonly Font fName = new Font("Segoe UI", 10f, FontStyle.Bold);
+        readonly Font fSmall = new Font("Segoe UI", 8f);
+        readonly StringFormat center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+
+        string legacyIniPath = Path.Combine(AppContext.BaseDirectory, "RamSlotView.ini");
+        string iniPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RamSlotView", "RamSlotView.ini");
         string layout = "";
         HashSet<string> marked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         List<Dimm> dimms = new List<Dimm>();
@@ -209,7 +85,7 @@ namespace RamSlotView
             var bCopy = new Button { Text = "Copy report", AutoSize = true };
             bRefresh.Click += (s, e) => Reload();
             bLayout.Click += (s, e) => EditLayout();
-            bCopy.Click += (s, e) => { Clipboard.SetText(Report()); MessageBox.Show(this, "Report copied to clipboard.", "RamSlotView"); };
+            bCopy.Click += (s, e) => CopyReport();
             var hint = new Label { AutoSize = true, Padding = new Padding(10, 7, 0, 0), ForeColor = Color.DimGray,
                 Text = "Click a slot to mark that a stick is installed there (catches sticks the BIOS hides completely)." };
             bar.Controls.AddRange(new Control[] { bRefresh, bLayout, bCopy, hint });
@@ -229,12 +105,20 @@ namespace RamSlotView
             Reload();
         }
 
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { fName.Dispose(); fSmall.Dispose(); center.Dispose(); }
+            base.Dispose(disposing);
+        }
+
         void LoadIni()
         {
+            // Per-user INI wins; fall back to the legacy file next to the exe (pre-1.0 location).
+            string path = File.Exists(iniPath) ? iniPath : legacyIniPath;
             try
             {
-                if (!File.Exists(iniPath)) return;
-                foreach (var line in File.ReadAllLines(iniPath))
+                if (!File.Exists(path)) return;
+                foreach (var line in File.ReadAllLines(path))
                 {
                     int i = line.IndexOf('='); if (i < 0) continue;
                     string k = line.Substring(0, i).Trim().ToLowerInvariant(), v = line.Substring(i + 1).Trim();
@@ -247,7 +131,12 @@ namespace RamSlotView
 
         void SaveIni()
         {
-            try { File.WriteAllLines(iniPath, new[] { "layout=" + layout, "installed=" + string.Join(",", marked) }); }
+            try
+            {
+                string dir = Path.GetDirectoryName(iniPath);
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllLines(iniPath, new[] { "layout=" + layout, "installed=" + string.Join(",", marked) });
+            }
             catch { }
         }
 
@@ -320,9 +209,6 @@ namespace RamSlotView
             float unit = (board.Width - 40f) / (nSlots + nSock * 4.2f);
             float slotW = Math.Min(unit * 0.62f, 46f), sockW = unit * 4.2f;
             float x = board.X + 20, top = board.Y + 34, slotH = board.Height - 90;
-            var fName = new Font("Segoe UI", 10f, FontStyle.Bold);
-            var fSmall = new Font("Segoe UI", 8f);
-            var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
 
             foreach (var s in slots)
             {
@@ -433,30 +319,40 @@ namespace RamSlotView
             layout = tb.Text.Trim(); SaveIni(); Reload();
         }
 
+        void CopyReport()
+        {
+            string report = Report();
+            try
+            {
+                Clipboard.SetText(report);
+                MessageBox.Show(this, "Report copied to clipboard.", "RamSlotView");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Could not access the clipboard: " + ex.Message + "\n\nThe report is shown below - select and copy it manually.",
+                    "RamSlotView", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                var f = new Form { Text = "Report", ClientSize = new Size(700, 400), StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false };
+                var tb = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, Font = new Font("Consolas", 9f), Text = report };
+                f.Controls.Add(tb);
+                f.ShowDialog(this);
+            }
+        }
+
         string Report()
         {
             var sb = new StringBuilder();
             sb.AppendLine(Smbios.BoardMaker + " " + Smbios.BoardProduct + " - RAM slot check");
-            foreach (var s in slots.Where(x => x != null))
+            var real = slots.Where(x => x != null).ToList();
+            foreach (var s in real)
             {
                 string st = s.State == SlotState.Working ? "working (" + s.D.SizeMB / 1024.0 + " GB)" : s.State == SlotState.Faulty ? "NOT WORKING" : "empty";
                 sb.AppendLine(s.Name + ": " + st);
             }
-            sb.AppendLine(header.Text.Substring(header.Text.IndexOf("Working:")));
+            int nW = real.Count(s => s.State == SlotState.Working), nF = real.Count(s => s.State == SlotState.Faulty);
+            long work = real.Where(s => s.State == SlotState.Working).Sum(s => s.D.SizeMB);
+            sb.AppendLine();
+            sb.AppendLine(string.Format("Working: {0}   Faulty: {1}   Empty: {2}   Usable RAM: {3} GB", nW, nF, real.Count - nW - nF, work / 1024.0));
             return sb.ToString();
-        }
-    }
-
-    static class Program
-    {
-        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
-        [STAThread]
-        static void Main()
-        {
-            try { SetProcessDPIAware(); } catch { }
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm());
         }
     }
 }

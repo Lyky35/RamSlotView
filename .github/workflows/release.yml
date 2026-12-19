@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            project: src/RamSlotView.Windows/RamSlotView.Windows.csproj
+            rid: win-x64
+            exe: RamSlotView.exe
+          - name: linux-x64
+            os: ubuntu-latest
+            project: src/RamSlotView.Cli/RamSlotView.Cli.csproj
+            rid: linux-x64
+            exe: RamSlotView
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Publish self-contained single file
+        shell: bash
+        run: >
+          dotnet publish "${{ matrix.project }}"
+          -c Release -r "${{ matrix.rid }}"
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:DebugType=none
+          -o dist
+
+      - name: Stage release asset
+        shell: bash
+        run: |
+          mkdir -p stage
+          if [ "${{ matrix.rid }}" = "win-x64" ]; then
+            cp "dist/${{ matrix.exe }}" "stage/RamSlotView-${{ github.ref_name }}-win-x64.exe"
+          else
+            cp "dist/${{ matrix.exe }}" "stage/RamSlotView-${{ github.ref_name }}-linux-x64"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: stage/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*'
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
