@@ -23,6 +23,8 @@ Grab the latest release binaries:
 - 🟥 **faulty** — stick detected by the BIOS but its memory is *not* allocated
   (bad seat, dead stick, or disabled in BIOS), or BIOS reports an unknown size
 - ⬜ **empty** — no module reported
+- **Bank locator** (e.g. `P0 CHANNEL A`) under each slot, in the details table
+  and in the copied report — it maps the slot to the board's channel/bank naming
 - Details table: size, configured speed, manufacturer, part number, serial
 - **Click a slot to mark that a stick is installed there** — catches sticks the
   BIOS hides completely (marked slots show as faulty until the BIOS uses them)
@@ -38,18 +40,37 @@ the exe is picked up once and migrated.
 Same SMBIOS detection, text output with ANSI colors:
 
 ```
-chmod +x RamSlotView-v1.0-linux-x64   # release assets don't keep the exec bit
-sudo ./RamSlotView-v1.0-linux-x64
+chmod +x RamSlotView-v1.1-linux-x64   # release assets don't keep the exec bit
+sudo ./RamSlotView-v1.1-linux-x64
 ```
 
 It reads `/sys/firmware/dmi/tables/DMI`, which is root-only (same as `dmidecode`).
-Options: `-v/--verbose` (bank locator + serial), `--no-color`, and you can pass a
-raw SMBIOS dump file to analyze instead of live hardware:
+
+**With `sudo` it also scans the I2C buses for each stick's SPD EEPROM** and prints
+chip-level detail the BIOS doesn't always report: DDR generation, module type
+(UDIMM/RDIMM/SO-DIMM…), computed size, **ranks**, **chip organization** (e.g.
+8× x8), JEDEC manufacturer, and manufacture date. Sticks are matched to slots
+by part number; unmatched ones get a best-effort `bank N?` guess. Decoding
+follows `decode-dimms` (i2c-tools) byte-for-byte. Options:
+
+```
+-v, --verbose     serial number + SPD part numbers, banks/rows/columns, revision
+    --no-spd      skip the SPD EEPROM scan
+    --spd-file F  decode a raw SPD dump file instead of scanning live buses
+    --no-color    disable ANSI colors
+```
+
+You can also pass a raw SMBIOS dump file to analyze instead of live hardware:
 
 ```
 sudo cp /sys/firmware/dmi/tables/DMI dmi.bin
-./RamSlotView-v1.0-linux-x64 dmi.bin
+./RamSlotView-v1.1-linux-x64 dmi.bin
 ```
+
+Notes on the SPD scan: it needs root (or access to `/dev/i2c-*` / the SPD
+sysfs files) and the `eeprom`/`at24`/`ee1004` kernel modules (auto-loaded on
+most distros); DDR5 SPD5 hubs are **not** decoded (neither is `decode-dimms`);
+VMs usually have no accessible SPD chips.
 
 The Windows GUI itself does not run on Linux (WinForms + Win32 firmware API);
 the CLI shares the exact same SMBIOS parser via `RamSlotView.Core`.
@@ -89,6 +110,10 @@ src/RamSlotView.Cli       console report (Linux & Windows)
 - Physical slot ordering is guessed from DeviceLocator/BankLocator names —
   use *Edit slot layout* on boards with unusual naming.
 - Virtual machines usually expose no (or fake) memory-device data.
+- The Linux SPD scan covers DDR3/DDR4/DDR4E; DDR5 SPD5 hubs are not decoded
+  (upstream `decode-dimms` doesn't decode them either). Slot matching from SPD
+  to SMBIOS is by part number, so a stick with no SMBIOS entry only gets the
+  generic `bank N?` guess.
 
 ## License
 

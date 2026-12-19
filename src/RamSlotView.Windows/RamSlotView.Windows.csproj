@@ -6,8 +6,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>RamSlotView</AssemblyName>
     <RootNamespace>RamSlotView</RootNamespace>
-    <Version>1.0.0</Version>
-    <FileVersion>1.0.0.0</FileVersion>
+    <Version>1.1.0</Version>
+    <FileVersion>1.1.0.0</FileVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <!-- lets the solution build on Linux/macOS CI too (compile only) -->

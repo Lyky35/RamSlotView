@@ -55,6 +55,7 @@ namespace RamSlotView
         // Paint resources are created once and disposed with the form (GDI handles are limited).
         readonly Font fName = new Font("Segoe UI", 10f, FontStyle.Bold);
         readonly Font fSmall = new Font("Segoe UI", 8f);
+        readonly Brush fBank = new SolidBrush(Color.FromArgb(135, 145, 155));
         readonly StringFormat center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
 
         string legacyIniPath = Path.Combine(AppContext.BaseDirectory, "RamSlotView.ini");
@@ -107,7 +108,7 @@ namespace RamSlotView
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { fName.Dispose(); fSmall.Dispose(); center.Dispose(); }
+            if (disposing) { fName.Dispose(); fSmall.Dispose(); fBank.Dispose(); center.Dispose(); }
             base.Dispose(disposing);
         }
 
@@ -245,7 +246,10 @@ namespace RamSlotView
                 g.DrawString(s.Name, fName, Brushes.White, new RectangleF(cx - unit / 2, top - 32, unit, 22), center);
                 string sub = s.State == SlotState.Working ? (s.D.ConfSpeed > 0 ? s.D.ConfSpeed : s.D.Speed) + "" : s.State == SlotState.Faulty ? "!" : "-";
                 g.DrawString(sub, fSmall, Brushes.Silver, new RectangleF(cx - unit / 2, sr.Bottom + 12, unit, 18), center);
-                hit.Add(Tuple.Create(Rectangle.Round(new RectangleF(cx - unit / 2, top - 32, unit, slotH + 60)), s));
+                // bank locator (e.g. "P0 CHANNEL A") right under the speed, when SMBIOS reports one
+                if (s.D != null && s.D.Bank != "")
+                    g.DrawString(Fit(g, s.D.Bank, fSmall, unit), fSmall, fBank, new RectangleF(cx - unit / 2, sr.Bottom + 30, unit, 16), center);
+                hit.Add(Tuple.Create(Rectangle.Round(new RectangleF(cx - unit / 2, top - 32, unit, slotH + 80)), s));
                 x += unit;
             }
 
@@ -265,6 +269,15 @@ namespace RamSlotView
             p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
             p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
             p.CloseFigure(); return p;
+        }
+
+        // Truncate text with an ellipsis so it fits maxWidth (bank locators can be long).
+        static string Fit(Graphics g, string s, Font f, float maxWidth)
+        {
+            if (g.MeasureString(s, f).Width <= maxWidth) return s;
+            while (s.Length > 1 && g.MeasureString(s + "…", f).Width > maxWidth)
+                s = s.Substring(0, s.Length - 1);
+            return s + "…";
         }
 
         Slot SlotAt(Point pt) { var h = hit.FirstOrDefault(t => t.Item1.Contains(pt)); return h == null ? null : h.Item2; }
@@ -346,7 +359,15 @@ namespace RamSlotView
             foreach (var s in real)
             {
                 string st = s.State == SlotState.Working ? "working (" + s.D.SizeMB / 1024.0 + " GB)" : s.State == SlotState.Faulty ? "NOT WORKING" : "empty";
-                sb.AppendLine(s.Name + ": " + st);
+                string where = "";
+                if (s.D != null)
+                {
+                    var parts = new List<string>();
+                    if (s.D.Locator != "") parts.Add(s.D.Locator);
+                    if (s.D.Bank != "") parts.Add("bank " + s.D.Bank);
+                    if (parts.Count > 0) where = "  [" + string.Join(" / ", parts) + "]";
+                }
+                sb.AppendLine(s.Name + ": " + st + where);
             }
             int nW = real.Count(s => s.State == SlotState.Working), nF = real.Count(s => s.State == SlotState.Faulty);
             long work = real.Where(s => s.State == SlotState.Working).Sum(s => s.D.SizeMB);
