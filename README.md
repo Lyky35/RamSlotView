@@ -38,6 +38,7 @@ the exe is picked up once and migrated.
 Same SMBIOS detection, text output with ANSI colors:
 
 ```
+chmod +x RamSlotView-v1.0-linux-x64   # release assets don't keep the exec bit
 sudo ./RamSlotView-v1.0-linux-x64
 ```
 
